@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import snapshotJson from "@/lib/benchmark-data/deterministic-v2-public.json";
 import {
+  computeParetoFrontier,
   deterministicEntriesToCsv,
+  deterministicIntelligenceScore,
+  latencyResponsivenessScore,
   matchDeterministicEntriesForModel,
   normalizeQuantizationToken,
   type PublicDeterministicSnapshot,
@@ -63,5 +66,39 @@ describe("Public Deterministic v2 snapshot & helpers", () => {
     expect(lines).toHaveLength(25);
     expect(lines[0]).toContain("mmlu_acc");
     expect(lines[0]).toContain("vram_gpu_default_gib");
+  });
+
+  it("computes intelligence composites, Pareto frontiers (max speed / min VRAM), and log responsiveness", () => {
+    const sample = snapshot.entries.find((e) => e.id === "e4b-ud-q4_k_xl-cot-on")!;
+    expect(deterministicIntelligenceScore(sample, "academic")).toBe(77.7);
+    expect(deterministicIntelligenceScore(sample, "overall")).toBe(70.9);
+    expect(deterministicIntelligenceScore(sample, "math_acc")).toBe(79.6);
+
+    const speedFrontier = computeParetoFrontier(
+      [
+        { x: 100, y: 80, item: "a" },
+        { x: 120, y: 70, item: "b" },
+        { x: 110, y: 60, item: "dominated" },
+        { x: 170, y: 68, item: "c" },
+      ],
+      "max",
+    );
+    expect(speedFrontier.map((p) => p.item)).toEqual(["a", "b", "c"]);
+
+    const vramFrontier = computeParetoFrontier(
+      [
+        { x: 3.8, y: 68, item: "small" },
+        { x: 4.9, y: 65, item: "dominated" },
+        { x: 6.16, y: 75, item: "qat" },
+        { x: 6.85, y: 78, item: "top" },
+      ],
+      "min",
+    );
+    expect(vramFrontier.map((p) => p.item)).toEqual(["small", "qat", "top"]);
+
+    expect(latencyResponsivenessScore(65)).toBeGreaterThan(85);
+    expect(latencyResponsivenessScore(9000)).toBeLessThan(30);
+    expect(latencyResponsivenessScore(65)).toBeGreaterThan(latencyResponsivenessScore(9000));
+    expect(latencyResponsivenessScore(null)).toBe(0);
   });
 });

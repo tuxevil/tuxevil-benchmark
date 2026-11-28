@@ -260,3 +260,86 @@ export function deterministicEntriesToCsv(entries: readonly PublicDeterministicE
   }
   return `${lines.join("\n")}\n`;
 }
+
+export type DeterministicIntelligenceMetric =
+  | "academic"
+  | "overall"
+  | "math_acc"
+  | "mmlu_acc"
+  | "security_acc";
+
+export function deterministicIntelligenceScore(
+  entry: Pick<PublicDeterministicEntry, "mmlu_acc" | "math_acc" | "security_acc">,
+  metric: DeterministicIntelligenceMetric,
+): number {
+  switch (metric) {
+    case "academic":
+      return Number(((entry.mmlu_acc + entry.math_acc) / 2).toFixed(1));
+    case "overall":
+      return Number(((entry.mmlu_acc + entry.math_acc + entry.security_acc) / 3).toFixed(1));
+    case "math_acc":
+      return entry.math_acc;
+    case "mmlu_acc":
+      return entry.mmlu_acc;
+    case "security_acc":
+      return entry.security_acc;
+  }
+}
+
+export interface ParetoPoint<T> {
+  x: number;
+  y: number;
+  item: T;
+}
+
+/**
+ * Computes the non-dominated Pareto frontier assuming higher Y is always better,
+ * and either higher X ("max", e.g. tok/s) or lower X ("min", e.g. VRAM GiB) is better.
+ * Returns frontier points sorted ascending by X for direct SVG polyline rendering.
+ */
+export function computeParetoFrontier<T>(
+  points: readonly ParetoPoint<T>[],
+  xObjective: "max" | "min",
+): ParetoPoint<T>[] {
+  const valid = points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+  if (valid.length === 0) return [];
+
+  if (xObjective === "max") {
+    // Sort by X descending, then Y descending: sweep maintaining max Y seen so far
+    const sorted = [...valid].sort((a, b) => (b.x !== a.x ? b.x - a.x : b.y - a.y));
+    const frontier: ParetoPoint<T>[] = [];
+    let bestY = -Infinity;
+    for (const pt of sorted) {
+      if (pt.y > bestY) {
+        frontier.push(pt);
+        bestY = pt.y;
+      }
+    }
+    return frontier.sort((a, b) => a.x - b.x);
+  }
+
+  // xObjective === "min": Sort by X ascending, then Y descending: sweep maintaining max Y seen so far
+  const sorted = [...valid].sort((a, b) => (a.x !== b.x ? a.x - b.x : b.y - a.y));
+  const frontier: ParetoPoint<T>[] = [];
+  let bestY = -Infinity;
+  for (const pt of sorted) {
+    if (pt.y > bestY) {
+      frontier.push(pt);
+      bestY = pt.y;
+    }
+  }
+  return frontier;
+}
+
+/**
+ * Converts visible TTFT (ms) into a 0-100 responsiveness score using a log10 curve
+ * so both CoT OFF (~60-150ms) and CoT ON (~7-12s) remain clearly distinguishable.
+ */
+export function latencyResponsivenessScore(ttftVisibleMs: number | null): number {
+  if (ttftVisibleMs == null || !Number.isFinite(ttftVisibleMs) || ttftVisibleMs <= 0) return 0;
+  // log10(40ms) ≈ 1.60 -> ~100; log10(20000ms) ≈ 4.30 -> ~10
+  const logVal = Math.log10(Math.max(40, ttftVisibleMs));
+  const normalized = 100 - ((logVal - 1.6) / (4.3 - 1.6)) * 90;
+  return Math.round(Math.max(5, Math.min(100, normalized)));
+}
+

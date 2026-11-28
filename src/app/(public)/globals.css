@@ -2069,3 +2069,79 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* Deterministic Interactive Charts */
+.det-mini-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.det-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  margin-top: 6px;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.det-chart-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.det-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.det-chart-tag {
+  fill: var(--muted);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.det-limit-line {
+  stroke: var(--red);
+  stroke-dasharray: 4 3;
+  stroke-width: 1.3;
+  stroke-opacity: 0.75;
+}
+
+.det-limit-tag {
+  fill: var(--red);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.det-row-label {
+  fill: var(--ink);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.det-delta-label {
+  fill: var(--ink);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.green-fill {
+  fill: var(--green);
+}
+
+.red-fill {
+  fill: var(--red);
+}

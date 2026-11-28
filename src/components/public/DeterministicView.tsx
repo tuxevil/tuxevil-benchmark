@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { PROJECT_BRAND } from "@/lib/brand";
+import { DeterministicCharts } from "@/components/public/DeterministicCharts";
 import {
   deterministicEntriesToCsv,
   type DeterministicCotMode,
@@ -72,7 +73,31 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
   const [selectedModelKey, setSelectedModelKey] = useState<string>(
     snapshot.memory_profiles[2]?.model_key ?? snapshot.memory_profiles[0]?.model_key ?? "",
   );
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => {
+    const defaults = [
+      "e4b-ud-q4_k_xl-qat-cot-on",
+      "e4b-ud-q4_k_xl-cot-on",
+      "e2b-q4_k_m-cot-on",
+      "e4b-ud-q4_k_xl-qat-cot-off",
+    ];
+    const validIds = new Set(snapshot.entries.map((e) => e.id));
+    const available = defaults.filter((id) => validIds.has(id));
+    return available.length > 0 ? available : snapshot.entries.slice(0, 4).map((e) => e.id);
+  });
   const [downloaded, setDownloaded] = useState<string | null>(null);
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((item) => item !== id);
+      if (prev.length >= 4) return [...prev.slice(1), id];
+      return [...prev, id];
+    });
+  };
+
+  const applyPresetSelection = (ids: string[]) => {
+    const validIds = new Set(snapshot.entries.map((e) => e.id));
+    setSelectedIds(ids.filter((id) => validIds.has(id)).slice(0, 4));
+  };
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -310,6 +335,9 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
           <table className="master-table det-table">
             <thead>
               <tr>
+                <th className="center" title="Link up to 4 configs to Visual Analytics Radar">
+                  [x]
+                </th>
                 <th onClick={() => handleSort("label")} className="sortable">
                   Model / Quantization{sortArrow("label")}
                 </th>
@@ -348,8 +376,18 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
                     ? Math.min(100, Math.round((row.vram_gpu_default_gib / 8) * 100))
                     : 0;
                 const hasLoops = (row.loop_exhaustions ?? 0) > 0;
+                const isChecked = selectedIds.includes(row.id);
                 return (
-                  <tr key={row.id}>
+                  <tr key={row.id} className={isChecked ? "selected-row" : undefined}>
+                    <td className="center">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelected(row.id)}
+                        title="Link config to Radar & highlight in Scatter plots (max 4)"
+                        aria-label={`Select ${row.label} CoT ${row.cot} for chart comparison`}
+                      />
+                    </td>
                     <td>
                       <div className="model-cell">
                         <span className={`param-pill ${row.family === "E4B" ? "family-e4b" : "family-e2b"}`}>
@@ -429,12 +467,27 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
         </div>
       </section>
 
-      {/* 02 // CoT ON vs CoT OFF Trade-off Comparator */}
+      {/* 02 // Interactive Visual Analytics */}
+      <DeterministicCharts
+        entries={filteredEntries}
+        allEntries={snapshot.entries}
+        memoryProfiles={
+          family === "ALL"
+            ? snapshot.memory_profiles
+            : snapshot.memory_profiles.filter((m) => m.family === family)
+        }
+        concurrencyProfiles={snapshot.concurrency_profiles}
+        selectedIds={selectedIds}
+        onToggleSelected={toggleSelected}
+        onApplyPresetSelection={applyPresetSelection}
+      />
+
+      {/* 03 // CoT ON vs CoT OFF Trade-off Comparator */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2>
-              <span className="mono accent" aria-hidden="true">02 // </span>
+              <span className="mono accent" aria-hidden="true">03 // </span>
               CoT ON vs CoT OFF Trade-off Comparator
             </h2>
             <p>
@@ -525,12 +578,12 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
         )}
       </section>
 
-      {/* 03 // Standardized VRAM & Host RAM */}
+      {/* 04 // Standardized VRAM & Host RAM */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2>
-              <span className="mono accent" aria-hidden="true">03 // </span>
+              <span className="mono accent" aria-hidden="true">04 // </span>
               Standardized Memory Footprint (Quadro RTX 4000 8 GB)
             </h2>
             <p>
@@ -591,12 +644,12 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
         </div>
       </section>
 
-      {/* 04 // Concurrency & Long Context Scaling */}
+      {/* 05 // Concurrency & Long Context Scaling */}
       <section className="panel">
         <div className="panel-header">
           <div>
             <h2>
-              <span className="mono accent" aria-hidden="true">04 // </span>
+              <span className="mono accent" aria-hidden="true">05 // </span>
               Concurrency &amp; Long-Context Scaling (8 GB VRAM)
             </h2>
             <p>
