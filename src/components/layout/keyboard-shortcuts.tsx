@@ -15,6 +15,7 @@ const PUBLIC_SHORTCUTS: ShortcutEntry[] = [
   { keys: ["Esc"], label: "Close modal / clear focus", section: "Actions" },
   { keys: ["g", "l"], label: "Leaderboard (/)", section: "Navigation" },
   { keys: ["g", "s"], label: "Public Scenarios (/scenarios)", section: "Navigation" },
+  { keys: ["g", "d"], label: "Deterministic v2 (/deterministic)", section: "Navigation" },
   { keys: ["g", "a"], label: "Admin Console (/admin)", section: "Navigation" },
 ];
 
@@ -108,6 +109,7 @@ export function KeyboardShortcuts({ scope }: { scope: "public" | "admin" }) {
         if (scope === "public") {
           if (key === "l") navigate("/");
           else if (key === "s") navigate("/scenarios");
+          else if (key === "d") navigate("/deterministic");
           else if (key === "a") navigate("/admin");
         } else {
           if (key === "l") navigate("/admin");

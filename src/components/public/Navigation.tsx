@@ -7,6 +7,7 @@ import { PROJECT_BRAND } from "@/lib/brand";
 const TABS = [
   { href: "/", code: "01", label: "Leaderboard" },
   { href: "/scenarios", code: "02", label: "Public Scenarios" },
+  { href: "/deterministic", code: "03", label: "Deterministic v2" },
 ] as const;
 
 export function Navigation() {

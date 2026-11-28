@@ -41,6 +41,7 @@
     "benchmark:capacity": "tsx scripts/benchmark-capacity.ts",
     "mcp": "tsx src/mcp-server.ts",
     "landing:export": "tsx scripts/export-public-snapshot.ts",
+    "deterministic:export": "tsx scripts/export-deterministic-v2-snapshot.ts",
     "landing:build": "npm run landing:export && npm run --prefix landing build",
     "landing:dev": "npm run --prefix landing dev"
   },

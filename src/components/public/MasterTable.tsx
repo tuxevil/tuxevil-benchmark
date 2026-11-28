@@ -1,7 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import type { PublicModelSummary, PublicScenarioCategory } from "@/lib/public-snapshot";
+import {
+  matchDeterministicEntriesForModel,
+  type PublicDeterministicEntry,
+} from "@/lib/public-deterministic";
 
 interface MasterTableProps {
   models: PublicModelSummary[];
@@ -9,6 +14,7 @@ interface MasterTableProps {
   onToggleSelected: (modelName: string) => void;
   onViewProfile: (model: PublicModelSummary) => void;
   maxSelection?: number;
+  deterministicEntries?: PublicDeterministicEntry[];
 }
 
 type CategoryFilter = "ALL" | PublicScenarioCategory;
@@ -70,6 +76,7 @@ export function MasterTable({
   onToggleSelected,
   onViewProfile,
   maxSelection = 4,
+  deterministicEntries = [],
 }: MasterTableProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("ALL");
@@ -280,6 +287,15 @@ export function MasterTable({
                         )}
                         <strong className="model-name-text">{m.model_name}</strong>{m.configuration_label && <span className="model-config">{m.configuration_label}</span>}
                         <span className="param-pill">{m.parameter_size}</span>
+                        {matchDeterministicEntriesForModel(m.model_name, m.configuration_label, deterministicEntries) && (
+                          <Link
+                            href="/deterministic"
+                            className="det-verified-pill"
+                            title="Verified in Deterministic v2 (MMLU-Pro, MATH-500 Hard, HarmBench/Canary + GPU-wide VRAM)"
+                          >
+                            ✓ Det. v2
+                          </Link>
+                        )}
                         <span className="judge-pill" title={`Evaluated by ${m.evaluator_model}`}>
                           Judge: {m.evaluator_model}
                         </span>

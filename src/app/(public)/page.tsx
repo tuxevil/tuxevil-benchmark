@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useSnapshot } from "@/lib/use-public-snapshot";
+import { useDeterministicSnapshot } from "@/lib/use-deterministic-snapshot";
 import type { PublicModelSummary } from "@/lib/public-snapshot";
 import { Navigation } from "@/components/public/Navigation";
 import { Header } from "@/components/public/Header";
@@ -13,6 +14,7 @@ import { PROJECT_BRAND } from "@/lib/brand";
 
 export default function HomePage() {
   const { data, error } = useSnapshot();
+  const { data: deterministicData } = useDeterministicSnapshot();
   const [selected, setSelected] = useState<string[]>([]);
   const [profileModel, setProfileModel] = useState<PublicModelSummary | null>(null);
 
@@ -60,6 +62,7 @@ export default function HomePage() {
         selected={selected}
         onToggleSelected={toggleSelected}
         onViewProfile={setProfileModel}
+        deterministicEntries={deterministicData?.entries}
       />
       <LinkedAnalytics models={linkedModels} />
       <ExportSection snapshot={data} />
@@ -73,7 +76,11 @@ export default function HomePage() {
           github.com/tuxevil/tuxevil-benchmark ↗
         </a>
       </footer>
-      <ModelProfileModal model={profileModel} onClose={() => setProfileModel(null)} />
+      <ModelProfileModal
+        model={profileModel}
+        deterministicEntries={deterministicData?.entries}
+        onClose={() => setProfileModel(null)}
+      />
     </div>
   );
 }

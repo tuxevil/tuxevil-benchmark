@@ -1,10 +1,16 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import type { PublicModelSummary } from "@/lib/public-snapshot";
+import {
+  matchDeterministicEntriesForModel,
+  type PublicDeterministicEntry,
+} from "@/lib/public-deterministic";
 
 interface ModelProfileModalProps {
   model: PublicModelSummary | null;
+  deterministicEntries?: PublicDeterministicEntry[];
   onClose: () => void;
 }
 
@@ -18,7 +24,11 @@ function breakdownRow(label: string, value: number, suffix: string, colorClass: 
   );
 }
 
-export function ModelProfileModal({ model, onClose }: ModelProfileModalProps) {
+export function ModelProfileModal({
+  model,
+  deterministicEntries = [],
+  onClose,
+}: ModelProfileModalProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -117,6 +127,50 @@ export function ModelProfileModal({ model, onClose }: ModelProfileModalProps) {
             samples are aggregated before publication.
           </p>
         </div>
+
+        {(() => {
+          const detMatch = matchDeterministicEntriesForModel(
+            model.model_name,
+            model.configuration_label,
+            deterministicEntries,
+          );
+          if (!detMatch) return null;
+          const rows = detMatch.entries.slice(0, 4);
+          return (
+            <div className="modal-section modal-det-section">
+              <div className="modal-det-header">
+                <h3 className="modal-section-title">🧪 Deterministic v2 Verified (No-Judge)</h3>
+                <Link href="/deterministic" className="det-verified-pill" onClick={onClose}>
+                  Open full matrix ↗
+                </Link>
+              </div>
+              {!detMatch.exactQuantMatch && (
+                <p className="modal-note">
+                  Showing verified Deterministic v2 entries from the same model family (v1 Arena Index is unaffected).
+                </p>
+              )}
+              <div className="modal-det-list">
+                {rows.map((entry) => (
+                  <div key={entry.id} className="modal-det-row mono">
+                    <span className="modal-det-name">
+                      <strong>{entry.label}</strong>{" "}
+                      <span className={`cot-pill ${entry.cot === "ON" ? "cot-on" : "cot-off"}`}>
+                        CoT {entry.cot}
+                      </span>
+                    </span>
+                    <span className="modal-det-metrics">
+                      MMLU <strong>{entry.mmlu_acc}%</strong> · MATH <strong>{entry.math_acc}%</strong> · Sec{" "}
+                      <strong>{entry.security_acc}%</strong> · VRAM{" "}
+                      <strong>
+                        {entry.vram_gpu_default_gib != null ? `${entry.vram_gpu_default_gib.toFixed(2)} GiB` : "—"}
+                      </strong>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );
