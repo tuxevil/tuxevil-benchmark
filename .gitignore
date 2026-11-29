@@ -31,8 +31,9 @@ test-results/
 # Diagnostic scratch scripts
 diag_*.ts
 
-# Local result backups
+# Local result backups and user-local benchmark outputs
 .backups/
+results/
 
 # Private telemetry configuration
 .env.telemetry

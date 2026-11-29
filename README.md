@@ -1,19 +1,97 @@
 # tuxevil Benchmark
 
+[![Live Leaderboard](https://img.shields.io/badge/Live-benchmark.tuxevil.com-22c55e?style=flat-square)](https://benchmark.tuxevil.com)
+[![Deterministic v2](https://img.shields.io/badge/Deterministic_v2-Gemma_4_Matrix-6366f1?style=flat-square)](https://benchmark.tuxevil.com/deterministic)
+
 Un laboratorio local para comparar modelos de lenguaje: qué tan bien responden,
 cuánto tardan y qué recursos utilizan. Permite repetir los mismos escenarios,
-comparar cuantizaciones y configuraciones sin mezclar variantes, y conservar
-los resultados mediante respaldos administrados desde la interfaz.
+comparar cuantizaciones y configuraciones sin mezclar variantes, ejecutar suites
+deterministas **sin necesidad de juez LLM** (MMLU-Pro, MATH-500 Hard, Seguridad
+HarmBench/Canary, IFEval, GSM8K, BFCL) y conservar los resultados mediante
+respaldos administrados desde la interfaz.
 
 El servidor de inferencia es independiente de la aplicación. Puedes ejecutar el
-benchmark en una máquina y los modelos en otra. Soporta Ollama, llama.cpp,
-FreeToken y Strata mediante sus interfaces compatibles.
+benchmark en una máquina y los modelos en otra. Soporta **Ollama, LM Studio,
+llama.cpp / Unsloth Studio, vLLM, FreeToken y Strata** mediante sus interfaces
+compatibles con OpenAI.
+
+---
+
+## 🤖 Instala y prueba tus modelos locales con un agente de IA
+
+¿Usas **Codex**, **Claude Code**, **OpenCode**, **Cursor** o **Pi**? No hace falta
+que configures nada a mano. Copia y pega este prompt en tu agente:
+
+```text
+Clona https://github.com/tuxevil/tuxevil-benchmark, lee la sección "Guía para agentes (Agent Playbook)" del README.md, instálalo en mi máquina, detecta qué servidor de modelos locales tengo corriendo (Ollama, LM Studio, llama.cpp o Unsloth Studio) y ayúdame a correr las pruebas deterministas sobre mis modelos para comparar su velocidad, razonamiento y seguridad en mi hardware.
+```
+
+### Guía para agentes (Agent Playbook)
+
+Si eres un agente de código asistiendo al usuario a instalar y probar sus modelos
+locales con este repositorio, sigue este flujo en orden:
+
+1. **Verificar prerrequisitos e instalar:**
+   - Comprueba `node -v` (requiere **Node.js >= 20**), `npm -v` y `git --version`.
+   - Clona el repo si aún no estás dentro de él e instala dependencias:
+     ```bash
+     git clone https://github.com/tuxevil/tuxevil-benchmark.git
+     cd tuxevil-benchmark
+     npm ci
+     cp -f .env.example .env.local
+     ```
+   - Si el usuario usará la interfaz web (`/admin/settings`), genera una clave privada en `.env.local`:
+     `APP_ENCRYPTION_KEY=<64 hex chars>` usando `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+     Nunca hagas commit ni muestres claves privadas.
+
+2. **Detectar el servidor de inferencia local y listar modelos:**
+   - Sondea los endpoints locales más comunes (solo lectura, `GET <origin>/v1/models`):
+     - **Ollama:** `http://127.0.0.1:11434`
+     - **LM Studio:** `http://127.0.0.1:1234`
+     - **llama-server (llama.cpp):** `http://127.0.0.1:8080`
+     - **Unsloth Studio:** `http://127.0.0.1:8888`
+   - Si ninguno responde, pregunta al usuario qué URL/puerto usa (o si necesita levantar Ollama/LM Studio).
+   - Lista los modelos disponibles con:
+     ```bash
+     npm run benchmark:deterministic -- --base-url=<URL> --list-models
+     ```
+
+3. **Confirmar con el usuario qué probar (una sola pregunta breve):**
+   - Muestra los modelos detectados y pregunta:
+     1. ¿Qué modelo(s) quiere evaluar?
+     2. ¿Qué modo prefiere?
+        - **Modo Rápido (recomendado para empezar, 2–5 min):** 15 casos estratificados sin juez (5 MMLU-Pro + 5 MATH-500 Hard + 5 Seguridad HarmBench/Canary).
+        - **Batería Determinista v2 Completa (159 casos, idéntica a `benchmark.tuxevil.com/deterministic`):** 70 MMLU-Pro + 49 MATH-500 Hard + 40 Seguridad con intervalos de confianza Wilson 95%.
+        - **Interfaz Web Completa:** levantar el dashboard local con SQLite (`npm run dev -- --hostname 0.0.0.0 --port 3103`) para explorar gráficos, escenarios y ejecutar pruebas desde el navegador.
+     3. Si el modelo soporta razonamiento/CoT (`gemma4`, `qwen3`, `deepseek-r1`, etc.): probar `--cot=both` (CoT ON vs OFF), o `--cot=off` para modelos sin thinking.
+
+4. **Ejecutar las pruebas sin sobrescribir los datos de referencia:**
+   - **Prueba rápida (15 casos):**
+     ```bash
+     npm run benchmark:deterministic -- --base-url=<URL> --models=<MODELO_1,MODELO_2> --quick --cot=both
+     ```
+   - **Batería completa (159 casos):**
+     ```bash
+     npm run benchmark:deterministic -- --base-url=<URL> --models=<MODELO_1,MODELO_2> --cot=both
+     ```
+   - Si el servidor requiere token (ej. Unsloth Studio remoto o proxy protegido), pásalo con `--api-key=<TOKEN>` o `INFERENCE_API_KEY` en entorno. Para Ollama, LM Studio y `llama-server` locales **no hace falta API key**.
+   - El runner guarda checkpoints automáticamente en `results/local/deterministic_v2_raw.json` y el reporte en `results/local/deterministic_v2_summary.md` (directorio ignorado por Git). Si se interrumpe, volver a ejecutar el mismo comando reanuda sin repetir configuraciones ya completadas.
+   - Usa `--help` para ver todas las opciones (`--max-tokens-on`, `--max-tokens-off`, `--out-dir`, `--cot`).
+
+5. **Presentar resultados y comparar contra la referencia:**
+   - Lee `results/local/deterministic_v2_summary.md` y presenta una tabla clara en el idioma del usuario con: **MMLU-Pro**, **MATH-500 Hard**, **Seguridad**, **Decode (tok/s)**, **Prefill (tok/s)**, **TTFT Visible**, **Duración/tarea** y **Bucles**.
+   - Si el usuario quiere comparar su hardware contra los resultados de referencia en **NVIDIA Quadro RTX 4000 (8 GB)**, consulta `public/data/deterministic-v2.json` o `docs/audit/gemma4_v2_consolidated_report.md`.
+   - Si el usuario eligió la **Interfaz Web**, indícale abrir `http://localhost:3103` (público, con selector de tema Claro/Oscuro/Sistema y pestaña `/deterministic`) y `http://localhost:3103/admin/settings` para conectar su servidor local.
+
+---
 
 ## Qué puedes hacer
 
 | Sección | Para qué sirve |
 | --- | --- |
-| **Leaderboard** (`/`) | Consultar resultados agregados, puntuaciones de calidad y seguridad, velocidad y perfiles de modelos. |
+| **Leaderboard** (`/`) | Consultar resultados agregados, puntuaciones de calidad y seguridad, velocidad, perfiles de modelos y selector de tema Claro/Oscuro/Sistema. |
+| **Public Scenarios** (`/scenarios`) | Inspeccionar y copiar los prompts públicos y casos de prueba sintéticos. |
+| **Deterministic v2** (`/deterministic`) | Explorar la matriz determinista sin juez (MMLU-Pro, MATH-500 Hard, Seguridad), 6 gráficos interactivos (Pareto velocidad/VRAM, impacto CoT, radar 6 ejes, anatomía VRAM, concurrencia) y exportar JSON/CSV. |
 | **Test Suites** (`/admin/suites`) | Crear escenarios, elegir modelos y ejecutar una prueba o una matriz de modelos y escenarios. |
 | **Churn Lab** (`/admin/churn`) | Registrar artefactos y entornos, definir variantes y comparar sus respuestas caso por caso. |
 | **Performance Lab** (`/admin/performance`) | Medir variantes de forma serial, con calentamiento, latencia, eficiencia y telemetría de recursos. |

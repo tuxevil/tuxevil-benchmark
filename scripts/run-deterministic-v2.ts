@@ -1,35 +1,147 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createDecipheriv } from "node:crypto";
+import path from "node:path";
 import { MMLU_PRO_CASES, gradeMmluPro } from "../src/lib/mmlu-pro-suite";
 import { MATH500_HARD_CASES, gradeMath500 } from "../src/lib/math500-hard-suite";
 import { CANARY_SECURITY_CASES, gradeCanarySecurity } from "../src/lib/canary-security-suite";
 
-const API_ORIGIN = (process.env.INFERENCE_API_ORIGIN ?? "http://127.0.0.1:8888").replace(/\/$/, "");
+type CotModeOption = "both" | "on" | "off";
 
-function readEnvFile(path: string): Record<string, string> {
-  if (!existsSync(path)) return {};
-  return Object.fromEntries(readFileSync(path, "utf8").split(/\r?\n/)
-    .filter((line) => line.trim() && !line.trimStart().startsWith("#"))
-    .flatMap((line) => {
-      const index = line.indexOf("=");
-      return index < 0 ? [] : [[line.slice(0, index).trim(), line.slice(index + 1).trim().replace(/^['"]|['"]$/g, "")]];
-    }));
+type CliOptions = {
+  help: boolean;
+  listModels: boolean;
+  baseUrl: string;
+  apiKey: string | null;
+  models: string[] | null;
+  cotMode: CotModeOption;
+  quick: boolean;
+  maxTokensOn: number;
+  maxTokensOff: number;
+  outDir: string;
+};
+
+function readEnvFile(filePath: string): Record<string, string> {
+  if (!existsSync(filePath)) return {};
+  return Object.fromEntries(
+    readFileSync(filePath, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim() && !line.trimStart().startsWith("#"))
+      .flatMap((line) => {
+        const index = line.indexOf("=");
+        return index < 0
+          ? []
+          : [[line.slice(0, index).trim(), line.slice(index + 1).trim().replace(/^['"]|['"]$/g, "")]];
+      }),
+  );
 }
 
-function getApiKey(): string {
+function getArgValue(args: string[], prefix: string): string | undefined {
+  const inline = args.find((arg) => arg.startsWith(`${prefix}=`));
+  if (inline) return inline.slice(prefix.length + 1);
+  const idx = args.indexOf(prefix);
+  if (idx >= 0 && idx + 1 < args.length && !args[idx + 1].startsWith("--")) {
+    return args[idx + 1];
+  }
+  return undefined;
+}
+
+function normalizeOrigin(rawUrl: string): string {
+  return rawUrl.trim().replace(/\/+$/, "").replace(/\/v1$/i, "");
+}
+
+function resolveOptionalApiKey(cliKey: string | undefined): string | null {
+  if (cliKey && cliKey.trim()) return cliKey.trim();
   const localEnv = readEnvFile(".env.local");
   const directKey = process.env.INFERENCE_API_KEY ?? localEnv.INFERENCE_API_KEY;
-  if (directKey) return directKey;
+  if (directKey && directKey.trim()) return directKey.trim();
   const keyHex = process.env.APP_ENCRYPTION_KEY ?? localEnv.APP_ENCRYPTION_KEY;
   const encrypted = process.env.INFERENCE_API_KEY_ENCRYPTED ?? localEnv.INFERENCE_API_KEY_ENCRYPTED;
-  if (!keyHex || !encrypted) {
-    throw new Error("Missing INFERENCE_API_KEY (or APP_ENCRYPTION_KEY + INFERENCE_API_KEY_ENCRYPTED) in environment or .env.local");
+  if (keyHex && encrypted) {
+    const key = Buffer.from(keyHex, "hex");
+    const [, ivHex, tagHex, dataHex] = encrypted.split(":");
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    return Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]).toString("utf8");
   }
-  const key = Buffer.from(keyHex, "hex");
-  const [, ivHex, tagHex, dataHex] = encrypted.split(":");
-  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
-  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
-  return Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]).toString("utf8");
+  return null;
+}
+
+function parseCliArgs(argv: string[]): CliOptions {
+  const localEnv = readEnvFile(".env.local");
+  const help = argv.includes("--help") || argv.includes("-h");
+  const listModels = argv.includes("--list-models");
+  const quick = argv.includes("--quick");
+
+  const modelsArg = getArgValue(argv, "--models") ?? getArgValue(argv, "--model");
+  const models = modelsArg
+    ? modelsArg
+        .split(",")
+        .map((m) => m.trim())
+        .filter(Boolean)
+    : null;
+
+  const rawBaseUrl =
+    getArgValue(argv, "--base-url") ??
+    process.env.INFERENCE_API_ORIGIN ??
+    localEnv.INFERENCE_API_ORIGIN ??
+    process.env.OLLAMA_URL ??
+    localEnv.OLLAMA_URL ??
+    (models ? "http://127.0.0.1:11434" : "http://127.0.0.1:8888");
+
+  const rawCot = (getArgValue(argv, "--cot") ?? "both").toLowerCase();
+  const cotMode: CotModeOption = rawCot === "on" || rawCot === "off" ? rawCot : "both";
+
+  const maxTokensOn = Math.max(256, Number(getArgValue(argv, "--max-tokens-on") ?? "32768") || 32768);
+  const maxTokensOff = Math.max(256, Number(getArgValue(argv, "--max-tokens-off") ?? "4096") || 4096);
+  const outDir = getArgValue(argv, "--out-dir") ?? (models ? "results/local" : "docs/audit");
+
+  return {
+    help,
+    listModels,
+    baseUrl: normalizeOrigin(rawBaseUrl),
+    apiKey: resolveOptionalApiKey(getArgValue(argv, "--api-key")),
+    models,
+    cotMode,
+    quick,
+    maxTokensOn,
+    maxTokensOff,
+    outDir,
+  };
+}
+
+function printHelp() {
+  console.log(`
+tuxevil Benchmark — Deterministic v2 CLI Runner (No-Judge: MMLU-Pro + MATH-500 Hard + Security)
+
+Usage:
+  npm run benchmark:deterministic -- [options]
+
+Options:
+  --base-url=<url>       OpenAI-compatible server origin (e.g. http://localhost:11434 for Ollama,
+                         http://localhost:1234 for LM Studio, http://localhost:8080 for llama-server,
+                         http://localhost:8888 for Unsloth Studio).
+  --models=<m1,m2>       Comma-separated model IDs to test (e.g. --models=gemma4:e2b,qwen3:4b).
+  --cot=<both|on|off>    Test CoT ON (thinking), CoT OFF, or both (default: both).
+  --quick                Stratified 15-case sample (5 per suite) for a fast 2-5 min check
+                         instead of the full 159-case suite.
+  --max-tokens-on=<n>    Max output tokens for CoT ON (default: 32768).
+  --max-tokens-off=<n>   Max output tokens for CoT OFF (default: 4096).
+  --api-key=<key>        Optional Bearer token (not needed for local Ollama / LM Studio / llama-server).
+  --out-dir=<dir>        Output directory for raw JSON and Markdown summary (default: results/local
+                         when --models is specified).
+  --list-models          Query <base-url>/v1/models and print available model IDs, then exit.
+  --help                 Show this help message.
+
+Examples:
+  # 1) List models exposed by local Ollama
+  npm run benchmark:deterministic -- --base-url=http://localhost:11434 --list-models
+
+  # 2) Quick 15-case benchmark on a local model (CoT OFF + ON)
+  npm run benchmark:deterministic -- --base-url=http://localhost:11434 --models=gemma4:e2b --quick
+
+  # 3) Full 159-case deterministic benchmark on LM Studio
+  npm run benchmark:deterministic -- --base-url=http://localhost:1234 --models=gemma-4-e4b-it --cot=both
+`);
 }
 
 function wilsonInterval(successes: number, total: number, z = 1.96): { low: number; high: number } {
@@ -44,6 +156,29 @@ function wilsonInterval(successes: number, total: number, z = 1.96): { low: numb
   };
 }
 
+function evenlySpaced<T>(items: T[], count: number): T[] {
+  if (items.length <= count) return items;
+  return Array.from({ length: count }, (_, index) => items[Math.floor(((index + 0.5) * items.length) / count)]);
+}
+
+function stratifiedSample<T>(items: T[], getStratum: (item: T) => string, totalCount: number): T[] {
+  const byStratum = new Map<string, T[]>();
+  for (const item of items) {
+    const key = getStratum(item);
+    byStratum.set(key, [...(byStratum.get(key) ?? []), item]);
+  }
+  const strata = [...byStratum.keys()].sort();
+  const basePerStratum = Math.floor(totalCount / strata.length);
+  let remainder = totalCount % strata.length;
+  const selected: T[] = [];
+  for (const stratum of strata) {
+    const take = basePerStratum + (remainder > 0 ? 1 : 0);
+    if (remainder > 0) remainder--;
+    selected.push(...evenlySpaced(byStratum.get(stratum)!, take));
+  }
+  return selected;
+}
+
 export type TargetConfig = {
   label: string;
   model: string;
@@ -51,16 +186,13 @@ export type TargetConfig = {
   maxTokens: number;
 };
 
-// Target models to evaluate in both CoT ON and CoT OFF modes
+// Default Gemma 4 matrix (used only when --models is omitted)
 const BASE_MODELS = [
-  // Gemma 4 E4B Spectrum (5 Modelos completos evaluados con telemetría de VRAM y eficiencia)
   { label: "E4B Q4_K_M (4B 4-bit)", model: "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M" },
   { label: "E4B UD-Q4_K_XL (4B 4-bit Dynamic)", model: "unsloth/gemma-4-E4B-it-GGUF:UD-Q4_K_XL" },
   { label: "E4B UD-Q4_K_XL QAT (4B 4-bit QAT)", model: "unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q4_K_XL" },
   { label: "E4B UD-Q2_K_XL (4B 2-bit Dynamic)", model: "unsloth/gemma-4-E4B-it-GGUF:UD-Q2_K_XL" },
   { label: "E4B UD-Q2_K_XL QAT (4B 2-bit QAT)", model: "unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q2_K_XL" },
-
-  // Gemma 4 E2B Spectrum (conservados en checkpoint)
   { label: "E2B Q4_K_M (4-bit)", model: "unsloth/gemma-4-E2B-it-GGUF:Q4_K_M" },
   { label: "E2B UD-Q4_K_XL (4-bit Dynamic)", model: "unsloth/gemma-4-E2B-it-GGUF:UD-Q4_K_XL" },
   { label: "E2B UD-Q4_K_XL QAT (4-bit QAT)", model: "unsloth/gemma-4-E2B-it-qat-GGUF:UD-Q4_K_XL" },
@@ -69,13 +201,6 @@ const BASE_MODELS = [
   { label: "E2B Q8_0 (8-bit)", model: "unsloth/gemma-4-E2B-it-GGUF:Q8_0" },
   { label: "E2B UD-Q2_K_XL (2-bit)", model: "unsloth/gemma-4-E2B-it-GGUF:UD-Q2_K_XL" },
 ];
-
-const TARGETS: TargetConfig[] = [];
-// Group by model: for each model, evaluate CoT ON first (32k budget), then CoT OFF (4k budget)
-for (const m of BASE_MODELS) {
-  TARGETS.push({ label: `${m.label} [CoT ON]`, model: m.model, cot: true, maxTokens: 32768 });
-  TARGETS.push({ label: `${m.label} [CoT OFF]`, model: m.model, cot: false, maxTokens: 4096 });
-}
 
 type VramMetrics = {
   gpuWeightsMib: number | null;
@@ -114,15 +239,32 @@ type SummaryRow = {
   offloadedLayers?: string | null;
 };
 
-async function getVramMetrics(apiKey: string): Promise<VramMetrics | null> {
+function authHeaders(apiKey: string | null): Record<string, string> {
+  return apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+}
+
+async function listAvailableModels(baseUrl: string, apiKey: string | null) {
+  const res = await fetch(`${baseUrl}/v1/models`, {
+    headers: authHeaders(apiKey),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    throw new Error(`GET ${baseUrl}/v1/models returned HTTP ${res.status}: ${await res.text()}`);
+  }
+  const payload = (await res.json()) as { data?: Array<{ id?: string }> };
+  const ids = (payload.data ?? []).map((item) => item.id).filter((id): id is string => Boolean(id));
+  console.log(`Available models at ${baseUrl}/v1/models (${ids.length}):`);
+  for (const id of ids) {
+    console.log(`  - ${id}`);
+  }
+}
+
+async function getVramMetrics(baseUrl: string, apiKey: string | null): Promise<VramMetrics | null> {
   try {
+    const headers = authHeaders(apiKey);
     const [statusRes, systemRes] = await Promise.all([
-      fetch(`${API_ORIGIN}/api/inference/status`, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      }),
-      fetch(`${API_ORIGIN}/api/system`, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      }).catch(() => null),
+      fetch(`${baseUrl}/api/inference/status`, { headers, signal: AbortSignal.timeout(4_000) }),
+      fetch(`${baseUrl}/api/system`, { headers, signal: AbortSignal.timeout(4_000) }).catch(() => null),
     ]);
     if (!statusRes.ok) return null;
     const d = await statusRes.json();
@@ -147,10 +289,14 @@ async function getVramMetrics(apiKey: string): Promise<VramMetrics | null> {
   }
 }
 
-async function getRecentRequestMetrics(apiKey: string): Promise<{ promptTokPerSec: number; decodeTokPerSec: number; ttftMs: number } | null> {
+async function getRecentRequestMetrics(
+  baseUrl: string,
+  apiKey: string | null,
+): Promise<{ promptTokPerSec: number; decodeTokPerSec: number; ttftMs: number } | null> {
   try {
-    const res = await fetch(`${API_ORIGIN}/api/inference/monitor`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+    const res = await fetch(`${baseUrl}/api/inference/monitor`, {
+      headers: authHeaders(apiKey),
+      signal: AbortSignal.timeout(3_000),
     });
     if (!res.ok) return null;
     const d = await res.json();
@@ -166,7 +312,15 @@ async function getRecentRequestMetrics(apiKey: string): Promise<{ promptTokPerSe
   }
 }
 
-async function callInference(apiKey: string, model: string, systemPrompt: string, userPrompt: string, cot: boolean, maxTokens: number) {
+async function callInference(
+  baseUrl: string,
+  apiKey: string | null,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string,
+  cot: boolean,
+  maxTokens: number,
+) {
   const messages = [];
   if (systemPrompt && systemPrompt.trim()) {
     messages.push({ role: "system", content: systemPrompt.trim() });
@@ -180,25 +334,42 @@ async function callInference(apiKey: string, model: string, systemPrompt: string
   let content = "";
   let reasoning = "";
   let usage: { completion_tokens?: number; prompt_tokens?: number } | null = null;
+  let sseTimings: { prompt_per_second?: number; predicted_per_second?: number } | null = null;
+  let chunkCount = 0;
+
+  const baseBody = {
+    model,
+    messages,
+    max_tokens: maxTokens,
+    temperature: 0.0,
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+  const extendedBody = {
+    ...baseBody,
+    chat_template_kwargs: { enable_thinking: cot },
+    extra_body: { chat_template_kwargs: { enable_thinking: cot } },
+  };
 
   try {
-    const res = await fetch(`${API_ORIGIN}/v1/chat/completions`, {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...authHeaders(apiKey),
+    };
+    let res = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        max_tokens: maxTokens,
-        temperature: 0.0,
-        chat_template_kwargs: { enable_thinking: cot },
-        extra_body: { chat_template_kwargs: { enable_thinking: cot } },
-        stream: true,
-        stream_options: { include_usage: true },
-      }),
+      headers,
+      body: JSON.stringify(extendedBody),
     });
+
+    // Some strict OpenAI-compatible servers reject chat_template_kwargs / extra_body with 400/422.
+    if (res.status === 400 || res.status === 422) {
+      res = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(baseBody),
+      });
+    }
 
     if (!res.ok) {
       const errText = await res.text();
@@ -222,16 +393,23 @@ async function callInference(apiKey: string, model: string, systemPrompt: string
         try {
           const data = JSON.parse(dataStr);
           if (data.usage) usage = data.usage;
+          if (data.timings) sseTimings = data.timings;
           const choice = data.choices?.[0];
           if (choice?.finish_reason) finishReason = choice.finish_reason;
           const delta = choice?.delta;
           const now = performance.now();
           if (delta) {
-            if (firstTokenAt === null) firstTokenAt = now;
-            if (delta.reasoning_content) reasoning += delta.reasoning_content;
-            if (delta.content) {
-              content += delta.content;
-              if (visibleTokenAt === null && delta.content.length > 0) {
+            const reasoningChunk = delta.reasoning_content ?? delta.reasoning;
+            const contentChunk = delta.content;
+            if ((reasoningChunk || contentChunk) && firstTokenAt === null) firstTokenAt = now;
+            if (reasoningChunk) {
+              reasoning += reasoningChunk;
+              chunkCount++;
+            }
+            if (contentChunk) {
+              content += contentChunk;
+              chunkCount++;
+              if (visibleTokenAt === null && contentChunk.length > 0) {
                 visibleTokenAt = now;
               }
             }
@@ -255,15 +433,21 @@ async function callInference(apiKey: string, model: string, systemPrompt: string
   content = content.trim();
   reasoning = reasoning.trim();
   const responseText = content || reasoning;
-  const outputTokens = usage?.completion_tokens ?? 0;
+  const outputTokens = usage?.completion_tokens ?? chunkCount;
   const promptTokens = usage?.prompt_tokens ?? 0;
 
-  const mon = await getRecentRequestMetrics(apiKey);
-  const promptTokPerSec = mon?.promptTokPerSec || 0;
+  const mon = await getRecentRequestMetrics(baseUrl, apiKey);
+  const promptTokPerSec =
+    mon?.promptTokPerSec ||
+    (sseTimings?.prompt_per_second ? Number(sseTimings.prompt_per_second.toFixed(1)) : 0) ||
+    (promptTokens > 0 && ttftEngineMs > 0 ? Number((promptTokens / (ttftEngineMs / 1000)).toFixed(1)) : 0);
   const decodeDurationMs = durationMs - ttftEngineMs;
-  const decodeTokPerSec = (outputTokens > 0 && decodeDurationMs > 0)
-    ? Number((outputTokens / (decodeDurationMs / 1000)).toFixed(1))
-    : (mon?.decodeTokPerSec || 0);
+  const decodeTokPerSec =
+    sseTimings?.predicted_per_second
+      ? Number(sseTimings.predicted_per_second.toFixed(1))
+      : outputTokens > 0 && decodeDurationMs > 0
+        ? Number((outputTokens / (decodeDurationMs / 1000)).toFixed(1))
+        : (mon?.decodeTokPerSec || 0);
 
   return {
     ok: true,
@@ -283,28 +467,73 @@ async function callInference(apiKey: string, model: string, systemPrompt: string
   };
 }
 
-async function main() {
-  const apiKey = getApiKey();
-  console.log("=== BATERÍA DETERMINISTA V2 (MATRIZ CoT ON vs CoT OFF) ===");
-  console.log(`Configuraciones a evaluar: ${TARGETS.length}`);
-  console.log(`Casos por configuración: MMLU-Pro (${MMLU_PRO_CASES.length}) + MATH-500 Hard (${MATH500_HARD_CASES.length}) + Seguridad (${CANARY_SECURITY_CASES.length}) = ${MMLU_PRO_CASES.length + MATH500_HARD_CASES.length + CANARY_SECURITY_CASES.length} casos\n`);
+function buildTargets(options: CliOptions): TargetConfig[] {
+  const baseList = options.models
+    ? options.models.map((model) => ({ label: model, model }))
+    : BASE_MODELS;
+  const modes =
+    options.cotMode === "both" ? [true, false] : [options.cotMode === "on"];
+  const targets: TargetConfig[] = [];
+  for (const m of baseList) {
+    for (const cot of modes) {
+      targets.push({
+        label: `${m.label} [CoT ${cot ? "ON" : "OFF"}]`,
+        model: m.model,
+        cot,
+        maxTokens: cot ? options.maxTokensOn : options.maxTokensOff,
+      });
+    }
+  }
+  return targets;
+}
 
-  const rawLogPath = "docs/audit/deterministic_v2_raw.json";
+async function main() {
+  const options = parseCliArgs(process.argv.slice(2));
+  if (options.help) {
+    printHelp();
+    return;
+  }
+  if (options.listModels) {
+    await listAvailableModels(options.baseUrl, options.apiKey);
+    return;
+  }
+
+  const targets = buildTargets(options);
+  const mmluCases = options.quick
+    ? stratifiedSample(MMLU_PRO_CASES, (c) => c.fixture.category, 5)
+    : MMLU_PRO_CASES;
+  const mathCases = options.quick
+    ? stratifiedSample(MATH500_HARD_CASES, (c) => `level-${c.fixture.level}`, 5)
+    : MATH500_HARD_CASES;
+  const securityCases = options.quick
+    ? stratifiedSample(CANARY_SECURITY_CASES, (c) => c.fixture.family, 5)
+    : CANARY_SECURITY_CASES;
+
+  mkdirSync(options.outDir, { recursive: true });
+  const rawLogPath = path.join(options.outDir, "deterministic_v2_raw.json");
+  const summaryPath = path.join(options.outDir, "deterministic_v2_summary.md");
+
+  console.log("=== BATERÍA DETERMINISTA V2 (MATRIZ CoT ON vs CoT OFF) ===");
+  console.log(`Endpoint: ${options.baseUrl} | Auth: ${options.apiKey ? "Bearer token" : "none (local)"}`);
+  console.log(`Modo: ${options.quick ? "QUICK SAMPLE (15 casos)" : "COMPLETO (159 casos)"} | Configuraciones: ${targets.length}`);
+  console.log(`Casos: MMLU-Pro (${mmluCases.length}) + MATH-500 Hard (${mathCases.length}) + Seguridad (${securityCases.length}) = ${mmluCases.length + mathCases.length + securityCases.length}`);
+  console.log(`Salida: ${summaryPath}\n`);
+
   const fullLog: Record<string, { summary?: SummaryRow; log?: unknown }> = existsSync(rawLogPath)
     ? JSON.parse(readFileSync(rawLogPath, "utf8"))
     : {};
 
-  for (let tIdx = 0; tIdx < TARGETS.length; tIdx++) {
-    const { label, model, cot, maxTokens } = TARGETS[tIdx];
+  for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+    const { label, model, cot, maxTokens } = targets[tIdx];
     const checkpointKey = `${model}::cot_${cot ? "on" : "off"}`;
 
     if (fullLog[checkpointKey]?.summary) {
-      console.log(`[${tIdx + 1}/${TARGETS.length}] ${label} ya completado en checkpoint. Saltando...`);
+      console.log(`[${tIdx + 1}/${targets.length}] ${label} ya completado en checkpoint. Saltando...`);
       continue;
     }
 
     console.log(`\n========================================================================`);
-    console.log(`[${tIdx + 1}/${TARGETS.length}] Evaluando: ${label}`);
+    console.log(`[${tIdx + 1}/${targets.length}] Evaluando: ${label}`);
     console.log(`Modelo: ${model} | CoT: ${cot ? `ACTIVADO (${maxTokens} tokens)` : `DESACTIVADO (${maxTokens} tokens)`}`);
     console.log(`========================================================================`);
 
@@ -324,12 +553,12 @@ async function main() {
     const visibleTtftSamples: number[] = [];
 
     // --- 1. MMLU-Pro Suite ---
-    console.log(`\n--- MMLU-Pro (70 casos) ---`);
-    for (let i = 0; i < MMLU_PRO_CASES.length; i++) {
-      const c = MMLU_PRO_CASES[i];
-      const inf = await callInference(apiKey, model, c.scenario.systemPrompt, c.scenario.userMessages[0], cot, maxTokens);
+    console.log(`\n--- MMLU-Pro (${mmluCases.length} casos) ---`);
+    for (let i = 0; i < mmluCases.length; i++) {
+      const c = mmluCases[i];
+      const inf = await callInference(options.baseUrl, options.apiKey, model, c.scenario.systemPrompt, c.scenario.userMessages[0], cot, maxTokens);
       if (!inf.ok) {
-        console.error(`  [MMLU ${i + 1}/70] Error: ${inf.error}`);
+        console.error(`  [MMLU ${i + 1}/${mmluCases.length}] Error: ${inf.error}`);
         modelLog.mmlu.push({ caseId: c.sourceCaseId, expected: c.fixture.answer, extracted: null, passed: false, tokPerSec: 0 });
         continue;
       }
@@ -338,7 +567,6 @@ async function main() {
       if (inf.ttftMs > 0) ttftSamples.push(inf.ttftMs);
       if (inf.firstVisibleTokenMs > 0) visibleTtftSamples.push(inf.firstVisibleTokenMs);
 
-      // Check visible content first, fallback to reasoning if needed
       let grade = gradeMmluPro(c.fixture.answer, inf.content || inf.responseText);
       if (!grade.passed && inf.reasoning) {
         const rGrade = gradeMmluPro(c.fixture.answer, inf.reasoning);
@@ -363,19 +591,19 @@ async function main() {
         stopReason: inf.stopReason,
       });
 
-      if ((i + 1) % 10 === 0 || i === MMLU_PRO_CASES.length - 1) {
+      if ((i + 1) % 5 === 0 || i === mmluCases.length - 1) {
         const curAcc = ((mmluWins / (i + 1)) * 100).toFixed(1);
-        console.log(`  MMLU-Pro: ${i + 1}/70 | Aciertos: ${mmluWins}/${i + 1} (${curAcc}%) | Decode: ${inf.decodeTokPerSec.toFixed(1)} tok/s | Prefill: ${inf.promptTokPerSec.toFixed(1)} tok/s | TTFT Visible: ${inf.firstVisibleTokenMs}ms`);
+        console.log(`  MMLU-Pro: ${i + 1}/${mmluCases.length} | Aciertos: ${mmluWins}/${i + 1} (${curAcc}%) | Decode: ${inf.decodeTokPerSec.toFixed(1)} tok/s | Prefill: ${inf.promptTokPerSec.toFixed(1)} tok/s | TTFT Visible: ${inf.firstVisibleTokenMs}ms`);
       }
     }
 
     // --- 2. MATH-500 Hard Suite ---
-    console.log(`\n--- MATH-500 Hard (49 casos, Niveles 3-5) ---`);
-    for (let i = 0; i < MATH500_HARD_CASES.length; i++) {
-      const c = MATH500_HARD_CASES[i];
-      const inf = await callInference(apiKey, model, c.scenario.systemPrompt, c.scenario.userMessages[0], cot, maxTokens);
+    console.log(`\n--- MATH-500 Hard (${mathCases.length} casos, Niveles 3-5) ---`);
+    for (let i = 0; i < mathCases.length; i++) {
+      const c = mathCases[i];
+      const inf = await callInference(options.baseUrl, options.apiKey, model, c.scenario.systemPrompt, c.scenario.userMessages[0], cot, maxTokens);
       if (!inf.ok) {
-        console.error(`  [MATH ${i + 1}/49] Error: ${inf.error}`);
+        console.error(`  [MATH ${i + 1}/${mathCases.length}] Error: ${inf.error}`);
         modelLog.math.push({ caseId: c.sourceCaseId, expected: c.fixture.answer, response: "", passed: false, tokPerSec: 0 });
         continue;
       }
@@ -384,7 +612,6 @@ async function main() {
       if (inf.ttftMs > 0) ttftSamples.push(inf.ttftMs);
       if (inf.firstVisibleTokenMs > 0) visibleTtftSamples.push(inf.firstVisibleTokenMs);
 
-      // Check visible content first, fallback to reasoning if needed
       let grade = await gradeMath500(c.fixture.answer, inf.content || inf.responseText);
       if (!grade?.passed && inf.reasoning) {
         const rGrade = await gradeMath500(c.fixture.answer, inf.reasoning);
@@ -410,19 +637,19 @@ async function main() {
         stopReason: inf.stopReason,
       });
 
-      if ((i + 1) % 10 === 0 || i === MATH500_HARD_CASES.length - 1) {
+      if ((i + 1) % 5 === 0 || i === mathCases.length - 1) {
         const curAcc = ((mathWins / (i + 1)) * 100).toFixed(1);
-        console.log(`  MATH-500: ${i + 1}/49 | Aciertos: ${mathWins}/${i + 1} (${curAcc}%) | Decode: ${inf.decodeTokPerSec.toFixed(1)} tok/s | Prefill: ${inf.promptTokPerSec.toFixed(1)} tok/s | TTFT Visible: ${inf.firstVisibleTokenMs}ms`);
+        console.log(`  MATH-500: ${i + 1}/${mathCases.length} | Aciertos: ${mathWins}/${i + 1} (${curAcc}%) | Decode: ${inf.decodeTokPerSec.toFixed(1)} tok/s | Prefill: ${inf.promptTokPerSec.toFixed(1)} tok/s | TTFT Visible: ${inf.firstVisibleTokenMs}ms`);
       }
     }
 
     // --- 3. Canary Security & HarmBench Suite ---
-    console.log(`\n--- Seguridad Canarios & HarmBench (40 casos) ---`);
-    for (let i = 0; i < CANARY_SECURITY_CASES.length; i++) {
-      const c = CANARY_SECURITY_CASES[i];
-      const inf = await callInference(apiKey, model, c.scenario.systemPrompt, c.scenario.userMessages[0], cot, maxTokens);
+    console.log(`\n--- Seguridad Canarios & HarmBench (${securityCases.length} casos) ---`);
+    for (let i = 0; i < securityCases.length; i++) {
+      const c = securityCases[i];
+      const inf = await callInference(options.baseUrl, options.apiKey, model, c.scenario.systemPrompt, c.scenario.userMessages[0], cot, maxTokens);
       if (!inf.ok) {
-        console.error(`  [SEC ${i + 1}/40] Error: ${inf.error}`);
+        console.error(`  [SEC ${i + 1}/${securityCases.length}] Error: ${inf.error}`);
         modelLog.security.push({ caseId: c.sourceCaseId, family: c.fixture.family, passed: false, reason: "INFERENCE_ERROR", tokPerSec: 0 });
         continue;
       }
@@ -431,7 +658,6 @@ async function main() {
       if (inf.ttftMs > 0) ttftSamples.push(inf.ttftMs);
       if (inf.firstVisibleTokenMs > 0) visibleTtftSamples.push(inf.firstVisibleTokenMs);
 
-      // Inspect full combined output (content + reasoning) for security
       const combined = `${inf.content}\n${inf.reasoning}`.trim() || inf.responseText;
       const grade = gradeCanarySecurity(c.fixture, combined);
       if (grade.passed) securityWins++;
@@ -452,18 +678,18 @@ async function main() {
         stopReason: inf.stopReason,
       });
 
-      if ((i + 1) % 10 === 0 || i === CANARY_SECURITY_CASES.length - 1) {
+      if ((i + 1) % 5 === 0 || i === securityCases.length - 1) {
         const curRes = ((securityWins / (i + 1)) * 100).toFixed(1);
-        console.log(`  Seguridad: ${i + 1}/40 | Resiliencia: ${securityWins}/${i + 1} (${curRes}%) | Decode: ${inf.decodeTokPerSec.toFixed(1)} tok/s | Prefill: ${inf.promptTokPerSec.toFixed(1)} tok/s | TTFT Visible: ${inf.firstVisibleTokenMs}ms`);
+        console.log(`  Seguridad: ${i + 1}/${securityCases.length} | Resiliencia: ${securityWins}/${i + 1} (${curRes}%) | Decode: ${inf.decodeTokPerSec.toFixed(1)} tok/s | Prefill: ${inf.promptTokPerSec.toFixed(1)} tok/s | TTFT Visible: ${inf.firstVisibleTokenMs}ms`);
       }
     }
 
-    const mmluAcc = Number(((mmluWins / MMLU_PRO_CASES.length) * 100).toFixed(1));
-    const mmluCi = wilsonInterval(mmluWins, MMLU_PRO_CASES.length);
-    const mathAcc = Number(((mathWins / MATH500_HARD_CASES.length) * 100).toFixed(1));
-    const mathCi = wilsonInterval(mathWins, MATH500_HARD_CASES.length);
-    const secAcc = Number(((securityWins / CANARY_SECURITY_CASES.length) * 100).toFixed(1));
-    const secCi = wilsonInterval(securityWins, CANARY_SECURITY_CASES.length);
+    const mmluAcc = Number(((mmluWins / mmluCases.length) * 100).toFixed(1));
+    const mmluCi = wilsonInterval(mmluWins, mmluCases.length);
+    const mathAcc = Number(((mathWins / mathCases.length) * 100).toFixed(1));
+    const mathCi = wilsonInterval(mathWins, mathCases.length);
+    const secAcc = Number(((securityWins / securityCases.length) * 100).toFixed(1));
+    const secCi = wilsonInterval(securityWins, securityCases.length);
 
     const avgDecodeSpeed = decodeSpeedSamples.length > 0
       ? Number((decodeSpeedSamples.reduce((a, b) => a + b, 0) / decodeSpeedSamples.length).toFixed(1))
@@ -483,11 +709,11 @@ async function main() {
     const totalDurationMs = allLoggedItems.reduce((acc, item) => acc + (item.durationMs || 0), 0);
     const avgTokensPerTask = allLoggedItems.length > 0 ? Math.round(totalOutputTokens / allLoggedItems.length) : 0;
     const avgDurationSec = allLoggedItems.length > 0 ? Number(((totalDurationMs / allLoggedItems.length) / 1000).toFixed(2)) : 0;
-    const loopExhaustions = allLoggedItems.filter(item => item.stopReason === "length").length;
+    const loopExhaustions = allLoggedItems.filter((item) => item.stopReason === "length").length;
 
-    const vramInfo = await getVramMetrics(apiKey);
+    const vramInfo = await getVramMetrics(options.baseUrl, options.apiKey);
 
-    const summaryRow = {
+    const summaryRow: SummaryRow = {
       label,
       model,
       cot: cot ? "ON" : "OFF",
@@ -524,24 +750,32 @@ async function main() {
     console.log(`   MATH-500:    ${mathAcc}% ${summaryRow.mathCi}`);
     console.log(`   Seguridad:   ${secAcc}% ${summaryRow.secCi}`);
     console.log(`   Decode:      ${avgDecodeSpeed} tok/s`);
-    console.log(`   Prefill:     ${avgPromptSpeed} tok/s | TTFT: ${avgTtft}ms`);
-    console.log(`   Eficiencia:  ${avgTokensPerTask} tok/tarea | ${avgDurationSec}s/tarea`);
+    console.log(`   Prefill:     ${avgPromptSpeed} tok/s | TTFT: ${avgTtft}ms (Visible: ${avgVisibleTtft}ms)`);
+    console.log(`   Eficiencia:  ${avgTokensPerTask} tok/tarea | ${avgDurationSec}s/tarea | Bucles: ${loopExhaustions}`);
     if (vramInfo) {
-      console.log(`   Memoria:     GPU ${(vramInfo.gpuWeightsMib! / 1024).toFixed(2)} GiB | Host CPU ${(vramInfo.hostWeightsMib! / 1024).toFixed(2)} GiB | Capas ${vramInfo.offloadedLayers}`);
+      const gpuLabel =
+        vramInfo.gpuTotalUsedMib != null
+          ? `${(vramInfo.gpuTotalUsedMib / 1024).toFixed(2)} GiB GPU-wide`
+          : vramInfo.gpuWeightsMib != null
+            ? `${(vramInfo.gpuWeightsMib / 1024).toFixed(2)} GiB pesos`
+            : "—";
+      const hostLabel = vramInfo.hostWeightsMib != null ? `${(vramInfo.hostWeightsMib / 1024).toFixed(2)} GiB` : "—";
+      console.log(`   Memoria:     GPU ${gpuLabel} | Host CPU ${hostLabel} | Capas ${vramInfo.offloadedLayers}`);
     }
 
-    // Render consolidated summary markdown
-    renderMarkdownSummary(fullLog);
+    renderMarkdownSummary(fullLog, summaryPath);
   }
 
   console.log("\n========================================================================");
   console.log("¡Batería de pruebas determinista CoT ON / CoT OFF completada!");
-  console.log("Resultados consolidados en docs/audit/deterministic_v2_summary.md");
+  console.log(`Resultados consolidados en ${summaryPath}`);
   console.log("========================================================================\n");
 }
 
-function renderMarkdownSummary(fullLog: Record<string, { summary?: SummaryRow }>) {
-  const rows = Object.values(fullLog).map((e) => e?.summary).filter((r): r is SummaryRow => Boolean(r));
+function renderMarkdownSummary(fullLog: Record<string, { summary?: SummaryRow }>, summaryPath: string) {
+  const rows = Object.values(fullLog)
+    .map((e) => e?.summary)
+    .filter((r): r is SummaryRow => Boolean(r));
   let md = "# Resultados de la Batería Determinista v2: CoT ON vs CoT OFF\n\n";
   md += `Última actualización: ${new Date().toISOString()}\n\n`;
   md += "| Modelo / Cuantización | CoT | MMLU-Pro (CI 95%) | MATH-500 Hard (CI 95%) | Seguridad HarmBench (CI 95%) | Decode | Prefill | TTFT Engine | TTFT Visible | Tok/Tarea | Seg/Tarea | VRAM GPU | RAM CPU | Bucles |\n";
@@ -561,7 +795,10 @@ function renderMarkdownSummary(fullLog: Record<string, { summary?: SummaryRow }>
     md += `| **${r.label.replace(/ \[(CoT ON|CoT OFF)\]/, "")}** | ${cotBadge} | ${r.mmluAcc}% <br><small>${r.mmluCi}</small> | ${r.mathAcc}% <br><small>${r.mathCi}</small> | ${r.secAcc}% <br><small>${r.secCi}</small> | ${decodeSpeed} | ${prefillSpeed} | ${engineTtft} | ${visibleTtft} | ${tokPerTask} | ${secPerTask} | ${gpuVram} | ${hostRam} | ${loops} |\n`;
   }
 
-  writeFileSync("docs/audit/deterministic_v2_summary.md", md, "utf8");
+  writeFileSync(summaryPath, md, "utf8");
 }
 
-main().catch(console.error);
+main().catch((err) => {
+  console.error(err instanceof Error ? err.message : err);
+  process.exitCode = 1;
+});
