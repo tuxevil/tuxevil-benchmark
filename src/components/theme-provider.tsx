@@ -3,12 +3,13 @@
 import React, { createContext, useContext, useEffect, useSyncExternalStore, useState } from "react";
 import { PROJECT_BRAND } from "@/lib/brand";
 import { LEGACY_THEME_STORAGE_KEY } from "@/lib/legacy-identifiers";
+import { parseStoredTheme, resolveTheme, type ResolvedTheme, type Theme } from "@/lib/theme";
 
-export type Theme = "light" | "dark" | "system";
+export type { Theme };
 
 interface ThemeContextType {
   theme: Theme;
-  resolvedTheme: "light" | "dark";
+  resolvedTheme: ResolvedTheme;
   setTheme: (theme: Theme) => void;
 }
 
@@ -20,11 +21,14 @@ function subscribe(callback: () => void) {
 }
 
 function getThemeSnapshot(): Theme {
-  return (
-    (localStorage.getItem(PROJECT_BRAND.themeStorageKey) as Theme) ||
-    (localStorage.getItem(LEGACY_THEME_STORAGE_KEY) as Theme) ||
-    "dark"
-  );
+  try {
+    const raw =
+      localStorage.getItem(PROJECT_BRAND.themeStorageKey) ||
+      localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
+    return parseStoredTheme(raw, "dark");
+  } catch {
+    return "dark";
+  }
 }
 
 function getServerThemeSnapshot(): Theme {
@@ -56,7 +60,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemTheme = useSyncExternalStore(subscribeSystemTheme, getSystemThemeSnapshot, getServerSystemThemeSnapshot);
 
   const theme = internalTheme ?? storedTheme;
-  const resolvedTheme = theme === "system" ? systemTheme : theme;
+  const resolvedTheme = resolveTheme(theme, systemTheme === "dark");
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
@@ -64,7 +68,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const setTheme = (newTheme: Theme) => {
     setInternalTheme(newTheme);
-    localStorage.setItem(PROJECT_BRAND.themeStorageKey, newTheme);
+    try {
+      localStorage.setItem(PROJECT_BRAND.themeStorageKey, newTheme);
+    } catch {
+      // Ignore storage failures in restricted private browsing modes
+    }
   };
 
   return (

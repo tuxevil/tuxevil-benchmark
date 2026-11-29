@@ -587,8 +587,8 @@ function CotDeltaDumbbellChart({
                 strokeWidth={isHov ? 3.5 : 2.2}
                 strokeOpacity={0.85}
               />
-              <circle cx={xOff} cy={y} r={isHov ? 5 : 4} fill="#94a3b8" stroke="#0c1017" strokeWidth={1.2} />
-              <circle cx={xOn} cy={y} r={isHov ? 5.5 : 4.5} fill="#a78bfa" stroke="#0c1017" strokeWidth={1.2} />
+              <circle cx={xOff} cy={y} r={isHov ? 5 : 4} fill="#94a3b8" stroke="var(--surface)" strokeWidth={1.2} />
+              <circle cx={xOn} cy={y} r={isHov ? 5.5 : 4.5} fill="#a78bfa" stroke="var(--surface)" strokeWidth={1.2} />
               <text
                 x={width - 8}
                 y={y + 3.5}
@@ -911,7 +911,7 @@ function VramBreakdownChart({ memoryProfiles }: { memoryProfiles: PublicDetermin
               />
               {/* 8-slot preset marker */}
               {xPreset != null && (
-                <path d={diamondPath(xPreset, y + barH / 2, 5.2)} fill="#22c55e" stroke="#0c1017" strokeWidth={1.2} />
+                <path d={diamondPath(xPreset, y + barH / 2, 5.2)} fill="#22c55e" stroke="var(--surface)" strokeWidth={1.2} />
               )}
               <text x={width - 8} y={y + barH - 3} className="det-delta-label" textAnchor="end">
                 {totalUsed.toFixed(2)}G
@@ -1083,7 +1083,7 @@ function ConcurrencyScalingChart({ profiles }: { profiles: PublicConcurrencyProf
                     cy={cy}
                     r={isHov ? 6 : 4}
                     fill={color}
-                    stroke="#0c1017"
+                    stroke="var(--surface)"
                     strokeWidth={1.3}
                     style={{ cursor: "pointer" }}
                     onMouseEnter={() =>

@@ -3,7 +3,7 @@ import { KeyboardShortcuts } from "@/components/layout/keyboard-shortcuts";
 import type { Metadata } from "next";
 import { ThemeProvider } from "@/components/theme-provider";
 import { PROJECT_BRAND } from "@/lib/brand";
-import { LEGACY_THEME_STORAGE_KEY } from "@/lib/legacy-identifiers";
+import { buildThemeInitScript } from "@/lib/theme";
 import "../globals.css";
 
 export const metadata: Metadata = {
@@ -11,18 +11,7 @@ export const metadata: Metadata = {
   description: "Benchmark and review local language models side by side with tuxevil Benchmark.",
 };
 
-const themeInitScript = `
-  (function() {
-    try {
-      var saved = localStorage.getItem('${PROJECT_BRAND.themeStorageKey}') || localStorage.getItem('${LEGACY_THEME_STORAGE_KEY}') || 'dark';
-      var active = saved;
-      if (saved === 'system') {
-        active = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      }
-      document.documentElement.setAttribute('data-theme', active);
-    } catch (e) {}
-  })();
-`;
+const themeInitScript = buildThemeInitScript("dark");
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
