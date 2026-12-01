@@ -4,9 +4,9 @@
  * and concurrency scaling measurements.
  */
 
-export type DeterministicFamily = "E4B" | "E2B";
+export type DeterministicFamily = string;
 export type DeterministicCotMode = "ON" | "OFF";
-export type TelemetrySourceKind = "full_159" | "stratified_sample_15";
+export type TelemetrySourceKind = "full_159" | "stratified_sample_15" | "quick_15";
 
 export interface ConfidenceInterval {
   low: number;
@@ -342,4 +342,128 @@ export function latencyResponsivenessScore(ttftVisibleMs: number | null): number
   const normalized = 100 - ((logVal - 1.6) / (4.3 - 1.6)) * 90;
   return Math.round(Math.max(5, Math.min(100, normalized)));
 }
+
+const DYNAMIC_FAMILY_COLORS = [
+  "#f5ba64", // amber
+  "#22c55e", // green
+  "#f472b6", // pink
+  "#6366f1", // indigo
+  "#fb923c", // orange
+  "#38bdf8", // sky
+  "#c8f26b", // lime
+];
+
+export function familyAccentColor(family: string): string {
+  const key = family.trim().toUpperCase();
+  if (key === "E4B") return "#a78bfa";
+  if (key === "E2B") return "#22d3ee";
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return DYNAMIC_FAMILY_COLORS[hash % DYNAMIC_FAMILY_COLORS.length];
+}
+
+export function inferDeterministicModelMeta(
+  modelKey: string,
+  explicitFamily?: string | null,
+  explicitLabel?: string | null,
+): { family: string; label: string; baseModel: string; quantization: string } {
+  const trimmed = modelKey.trim();
+  const colonIdx = trimmed.indexOf(":");
+  const baseModel = colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
+  const rawTag = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : "";
+  const quantization = normalizeQuantizationToken(rawTag) ?? (rawTag || "default");
+
+  const lower = trimmed.toLowerCase();
+  let family = explicitFamily?.trim() || "";
+  if (!family) {
+    if (/gemma[-_ ]?4[-_ ]?e4b/i.test(lower)) family = "E4B";
+    else if (/gemma[-_ ]?4[-_ ]?e2b/i.test(lower)) family = "E2B";
+    else if (/gemma[-_ ]?4/i.test(lower)) family = "Gemma 4";
+    else if (/qwen[-_ ]?3\.8/i.test(lower)) family = "Qwen 3.8";
+    else if (/qwen[-_ ]?3\.6/i.test(lower)) family = "Qwen 3.6";
+    else if (/qwen[-_ ]?3/i.test(lower)) family = "Qwen 3";
+    else if (/qwen/i.test(lower)) family = "Qwen";
+    else if (/deepseek/i.test(lower)) family = "DeepSeek";
+    else if (/llama/i.test(lower)) family = "Llama";
+    else if (/bonsai/i.test(lower)) family = "Bonsai";
+    else if (/mistral|ministral|mixtral/i.test(lower)) family = "Mistral";
+    else if (/phi[-_ ]?[34]/i.test(lower)) family = "Phi";
+    else {
+      const slug = baseModel.split("/").pop() ?? baseModel;
+      family = slug.replace(/-GGUF$/i, "").slice(0, 18) || "Custom";
+    }
+  }
+
+  let label = explicitLabel?.trim() || "";
+  if (!label) {
+    const slug = (baseModel.split("/").pop() ?? baseModel)
+      .replace(/-it-qat-GGUF$/i, " QAT")
+      .replace(/-qat-GGUF$/i, " QAT")
+      .replace(/-it-GGUF$/i, "")
+      .replace(/-GGUF$/i, "");
+    const shortName = slug.replace(/^gemma-4-/i, "");
+    label = rawTag && rawTag.toLowerCase() !== "latest"
+      ? `${shortName} ${quantization}`.replace(/\s+/g, " ").trim()
+      : shortName.trim() || trimmed;
+  }
+
+  return { family, label, baseModel, quantization };
+}
+
+export function deterministicEntrySlugId(modelKey: string, cot: DeterministicCotMode): string {
+  const clean = modelKey
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72);
+  return `${clean}-cot-${cot.toLowerCase()}`;
+}
+
+export function mergeLiveDeterministicSnapshot(
+  base: PublicDeterministicSnapshot,
+  liveEntries: readonly PublicDeterministicEntry[],
+  liveMemory: readonly PublicDeterministicMemoryRow[],
+): PublicDeterministicSnapshot {
+  if (liveEntries.length === 0 && liveMemory.length === 0) return base;
+
+  const entryMap = new Map<string, PublicDeterministicEntry>();
+  for (const row of base.entries) {
+    entryMap.set(`${row.model_key.toLowerCase()}::${row.cot}`, row);
+  }
+  for (const row of liveEntries) {
+    entryMap.set(`${row.model_key.toLowerCase()}::${row.cot}`, row);
+  }
+
+  const memoryMap = new Map<string, PublicDeterministicMemoryRow>();
+  for (const mem of base.memory_profiles) {
+    memoryMap.set(mem.model_key.toLowerCase(), mem);
+  }
+  for (const mem of liveMemory) {
+    const existing = memoryMap.get(mem.model_key.toLowerCase());
+    if (!existing) {
+      memoryMap.set(mem.model_key.toLowerCase(), mem);
+    } else if (mem.vram_default_4s_131k_gib != null && existing.vram_default_4s_131k_gib == null) {
+      memoryMap.set(mem.model_key.toLowerCase(), { ...existing, ...mem });
+    }
+  }
+
+  const entries = Array.from(entryMap.values());
+  const memoryProfiles = Array.from(memoryMap.values());
+  const totalEvaluations = entries.reduce((sum, row) => sum + (row.telemetry_source === "quick_15" ? 15 : 159), 0);
+
+  return {
+    ...base,
+    entries,
+    memory_profiles: memoryProfiles,
+    summary: {
+      ...base.summary,
+      total_configurations: entries.length,
+      total_models: memoryProfiles.length,
+      total_evaluations: totalEvaluations,
+    },
+  };
+}
+
 

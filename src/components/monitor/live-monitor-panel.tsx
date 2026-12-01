@@ -5,6 +5,7 @@ import type { TestRun, ModelResult } from "@/lib/contracts";
 import { quickProfileCaseName } from "@/lib/ia-solar-quick-profile";
 import { chatbotPlusCaseName } from "@/lib/ia-solar-chatbot-plus-profile";
 import { TestInspectorDrawer } from "@/components/inspector/test-inspector-drawer";
+import { DeterministicMonitorSection } from "@/components/monitor/deterministic-monitor-section";
 
 interface LiveMonitorPanelProps {
   ollamaUrl: string;
@@ -251,6 +252,9 @@ export function LiveMonitorPanel({ ollamaUrl }: LiveMonitorPanelProps) {
           </div>
         </div>
       </div>
+
+      {/* 1.5 DETERMINISTIC V2 LIVE RUNS */}
+      <DeterministicMonitorSection />
 
       {/* 2. IN-PROGRESS TASK QUEUE & REAL-TIME STREAM */}
       <div className="monitor-queue-section">

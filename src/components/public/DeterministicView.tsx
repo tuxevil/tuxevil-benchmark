@@ -5,6 +5,7 @@ import { PROJECT_BRAND } from "@/lib/brand";
 import { DeterministicCharts } from "@/components/public/DeterministicCharts";
 import {
   deterministicEntriesToCsv,
+  familyAccentColor,
   type DeterministicCotMode,
   type DeterministicFamily,
   type PublicDeterministicEntry,
@@ -98,6 +99,14 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
     const validIds = new Set(snapshot.entries.map((e) => e.id));
     setSelectedIds(ids.filter((id) => validIds.has(id)).slice(0, 4));
   };
+
+  const availableFamilies = useMemo(() => {
+    const seen: string[] = [];
+    for (const row of snapshot.entries) {
+      if (!seen.includes(row.family)) seen.push(row.family);
+    }
+    return seen;
+  }, [snapshot.entries]);
 
   const filteredEntries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -289,7 +298,7 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
           <div className="toolbar-filters">
             <div className="filter-group">
               <span className="filter-label">Family:</span>
-              {(["ALL", "E4B", "E2B"] as const).map((f) => (
+              {(["ALL", ...availableFamilies] as string[]).map((f) => (
                 <button
                   key={f}
                   type="button"
@@ -390,12 +399,26 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
                     </td>
                     <td>
                       <div className="model-cell">
-                        <span className={`param-pill ${row.family === "E4B" ? "family-e4b" : "family-e2b"}`}>
+                        <span
+                          className={`param-pill ${row.family === "E4B" ? "family-e4b" : row.family === "E2B" ? "family-e2b" : ""}`}
+                          style={
+                            row.family !== "E4B" && row.family !== "E2B"
+                              ? {
+                                  borderColor: familyAccentColor(row.family),
+                                  color: familyAccentColor(row.family),
+                                }
+                              : undefined
+                          }
+                        >
                           {row.family}
                         </span>
                         <strong className="model-name-text">{row.label}</strong>
                         <span className="judge-pill">
-                          {row.telemetry_source === "full_159" ? "159 tasks" : "Sample 15/15"}
+                          {row.telemetry_source === "full_159"
+                            ? "159 tasks"
+                            : row.telemetry_source === "quick_15"
+                              ? "Quick 15"
+                              : "Sample 15/15"}
                         </span>
                         <span className="model-config mono">{row.offloaded_layers} GPU</span>
                       </div>
@@ -613,7 +636,19 @@ export function DeterministicView({ snapshot }: DeterministicViewProps) {
                   <tr key={m.model_key}>
                     <td>
                       <div className="model-cell">
-                        <span className={`param-pill ${m.family === "E4B" ? "family-e4b" : "family-e2b"}`}>{m.family}</span>
+                        <span
+                          className={`param-pill ${m.family === "E4B" ? "family-e4b" : m.family === "E2B" ? "family-e2b" : ""}`}
+                          style={
+                            m.family !== "E4B" && m.family !== "E2B"
+                              ? {
+                                  borderColor: familyAccentColor(m.family),
+                                  color: familyAccentColor(m.family),
+                                }
+                              : undefined
+                          }
+                        >
+                          {m.family}
+                        </span>
                         <strong className="model-name-text">{m.label}</strong>
                       </div>
                     </td>

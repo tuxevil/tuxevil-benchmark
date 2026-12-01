@@ -52,13 +52,21 @@ export function TestSuitesMatrix({
   const selectedIsPractical = selectedScenario?.suiteKey === "practical-slm";
 
   // Right Panel - Matrix Launcher Mode
-  const [mode, setMode] = useState<"onboarding" | "update" | "custom">("onboarding");
+  const [mode, setMode] = useState<"onboarding" | "deterministic" | "update" | "custom">("onboarding");
 
   // Modo A: Onboarding
   const [onboardingModel, setOnboardingModel] = useState<string>("");
-  const [onboardingProfile, setOnboardingProfile] = useState<"quick" | "chatbot" | "full">("chatbot");
+  const [onboardingProfile, setOnboardingProfile] = useState<"quick" | "chatbot" | "full" | "det_full" | "det_quick">("chatbot");
   const quickSummary = quickProfileSummary();
   const chatbotSummary = chatbotPlusSummary();
+
+  // Deterministic v2 web launcher state
+  const [detSuiteMode, setDetSuiteMode] = useState<"full" | "quick">("full");
+  const [detCotMode, setDetCotMode] = useState<"both" | "on" | "off">("both");
+  const [detFamily, setDetFamily] = useState<string>("");
+  const [detPublishPublic, setDetPublishPublic] = useState<boolean>(true);
+  const [detMaxTokensOn, setDetMaxTokensOn] = useState<number>(32768);
+  const [detMaxTokensOff, setDetMaxTokensOff] = useState<number>(4096);
 
   // Modo B: Update Suite
   const [updateScenarioId, setUpdateScenarioId] = useState<string>("");
@@ -285,10 +293,64 @@ export function TestSuitesMatrix({
   const reasoningEffort = availableReasoning.some(option => option.value === selectedReasoning)
     ? selectedReasoning : "off";
 
-  // Mode A: one-click quick profile, or historic full scenario library.
+  const launchDeterministicV2 = async (opts: {
+    models: string[];
+    suiteMode: "full" | "quick";
+    cotMode: "both" | "on" | "off";
+    family?: string;
+    publishToPublic: boolean;
+  }) => {
+    if (opts.models.length === 0) {
+      alert("Selecciona al menos un modelo para Deterministic v2.");
+      return;
+    }
+    setIsLaunching(true);
+    try {
+      const res = await fetch("/api/deterministic/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          models: opts.models,
+          provider: activeProvider,
+          providerUrl: ollamaUrl,
+          cotMode: opts.cotMode,
+          suiteMode: opts.suiteMode,
+          maxTokensOn: detMaxTokensOn,
+          maxTokensOff: detMaxTokensOff,
+          family: opts.family?.trim() || undefined,
+          publishToPublic: opts.publishToPublic,
+        }),
+      });
+      const data = (await res.json()) as { error?: string; totalQueued?: number };
+      if (!res.ok) {
+        alert(data.error ?? "No se pudo lanzar Deterministic v2.");
+        return;
+      }
+      router.push("/admin/monitor");
+    } catch (error) {
+      console.error("Failed to launch Deterministic v2:", error);
+      alert("Error al enviar la prueba Deterministic v2.");
+    } finally {
+      setIsLaunching(false);
+    }
+  };
+
+  // Mode A: one-click quick profile, Deterministic v2, or historic full scenario library.
   const handleRunModoA = async () => {
     if (!onboardingModel) {
       alert("Selecciona un modelo antes de iniciar las pruebas.");
+      return;
+    }
+
+    if (onboardingProfile === "det_full" || onboardingProfile === "det_quick") {
+      const suiteMode = onboardingProfile === "det_full" ? "full" : "quick";
+      const cotMode = reasoningEffort === "off" ? "off" : reasoningEffort === "on" ? "on" : "both";
+      await launchDeterministicV2({
+        models: [onboardingModel],
+        suiteMode,
+        cotMode,
+        publishToPublic: suiteMode === "full",
+      });
       return;
     }
 
@@ -613,6 +675,14 @@ export function TestSuitesMatrix({
           </button>
           <button
             type="button"
+            className={`mode-tab ${mode === "deterministic" ? "active" : ""}`}
+            onClick={() => setMode("deterministic")}
+          >
+            <span>🧪 Det. v2</span>
+            <small>No-Judge (159)</small>
+          </button>
+          <button
+            type="button"
             className={`mode-tab ${mode === "update" ? "active" : ""}`}
             onClick={() => setMode("update")}
           >
@@ -644,11 +714,17 @@ export function TestSuitesMatrix({
                 <select
                   id="ia-solar-profile"
                   value={onboardingProfile}
-                  onChange={(e) => setOnboardingProfile(e.target.value as "quick" | "chatbot" | "full")}
+                  onChange={(e) =>
+                    setOnboardingProfile(
+                      e.target.value as "quick" | "chatbot" | "full" | "det_full" | "det_quick",
+                    )
+                  }
                   disabled={isLaunching}
                 >
                   <option value="chatbot">🌞 µTuxbot Plus · Chatbots (20 casos)</option>
                   <option value="quick">⚡ Rápido IA Solar v1 · Comparación histórica</option>
+                  <option value="det_full">🧪 Deterministic v2 · Completo (159 casos · sin juez)</option>
+                  <option value="det_quick">⚡ Deterministic v2 · Rápido (15 casos · 2–5 min)</option>
                   <option value="full">🧪 Completo (biblioteca histórica)</option>
                 </select>
               </div>
@@ -686,6 +762,19 @@ export function TestSuitesMatrix({
                   está configurado. Las pruebas de <code>tool_calls</code> reales
                   se realizan aparte; este perfil mide texto y seguridad conversacional.
                 </p>
+              ) : onboardingProfile === "det_full" || onboardingProfile === "det_quick" ? (
+                <p className="mode-desc" role="status">
+                  <strong>
+                    {onboardingProfile === "det_full"
+                      ? "159 casos deterministas (70 MMLU-Pro + 49 MATH-500 Hard + 40 Seguridad)"
+                      : "15 casos estratificados (5 MMLU-Pro + 5 MATH-500 Hard + 5 Seguridad)"}
+                  </strong>
+                  . Calificación 100% matemática/exacta sin juez LLM + decode, prefill, TTFT visible y VRAM GPU-wide.
+                  {onboardingProfile === "det_full"
+                    ? " Al finalizar se publica automáticamente en /deterministic."
+                    : " Ideal para validar un modelo nuevo en 2–5 min antes de correr los 159 casos."}
+                  {" "}Si quieres probar <strong>CoT ON y OFF a la vez</strong> o elegir varios modelos, usa la pestaña <strong>🧪 Det. v2</strong>.
+                </p>
               ) : (
                 <p className="mode-desc">
                   Ejecuta {scenarios.length || 1} escenarios de la biblioteca con
@@ -707,7 +796,173 @@ export function TestSuitesMatrix({
                       ? "▶ Ejecutar perfil rápido IA Solar"
                       : onboardingProfile === "chatbot"
                         ? "▶ Ejecutar µTuxbot Plus"
-                        : "▶ Ejecutar batería completa"}
+                        : onboardingProfile === "det_full"
+                          ? "🧪 Ejecutar Deterministic v2 (159 casos)"
+                          : onboardingProfile === "det_quick"
+                            ? "⚡ Ejecutar Deterministic v2 Rápido (15 casos)"
+                            : "▶ Ejecutar batería completa"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {mode === "deterministic" && (
+            <div className="onboarding-mode-box">
+              <h4>🧪 Deterministic v2 · Matriz Sin Juez</h4>
+              <p className="mode-desc">
+                Evalúa cualquier modelo de tu servidor activo en <strong>MMLU-Pro</strong>,{" "}
+                <strong>MATH-500 Hard</strong> y <strong>Seguridad HarmBench/Canary</strong> con IC 95% Wilson,
+                velocidad real (decode/prefill/TTFT visible) y VRAM GPU-wide. Se ejecuta en cola serial segura y
+                puedes ver el avance en vivo en <strong>Monitor</strong>.
+              </p>
+
+              <div className="form-row-2">
+                <div className="form-group">
+                  <label htmlFor="det-suite-mode">Batería:</label>
+                  <select
+                    id="det-suite-mode"
+                    value={detSuiteMode}
+                    onChange={(e) => {
+                      const next = e.target.value as "full" | "quick";
+                      setDetSuiteMode(next);
+                      setDetPublishPublic(next === "full");
+                    }}
+                    disabled={isLaunching}
+                  >
+                    <option value="full">Completa · 159 casos (70 + 49 + 40)</option>
+                    <option value="quick">Rápida · 15 casos (5 + 5 + 5 · 2–5 min)</option>
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="det-cot-mode">Modo Razonamiento (CoT):</label>
+                  <select
+                    id="det-cot-mode"
+                    value={detCotMode}
+                    onChange={(e) => setDetCotMode(e.target.value as "both" | "on" | "off")}
+                    disabled={isLaunching}
+                  >
+                    <option value="both">CoT ON + CoT OFF (2 corridas/modelo)</option>
+                    <option value="on">Solo CoT ON ({detMaxTokensOn} tok)</option>
+                    <option value="off">Solo CoT OFF ({detMaxTokensOff} tok)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="form-row-2">
+                <div className="form-group">
+                  <label htmlFor="det-family-input">Etiqueta de Familia (opcional):</label>
+                  <input
+                    id="det-family-input"
+                    type="text"
+                    placeholder="Auto (ej. Qwen 3.6, Llama, E4B...)"
+                    value={detFamily}
+                    onChange={(e) => setDetFamily(e.target.value)}
+                    disabled={isLaunching}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label htmlFor="det-max-on">Max tokens ON / OFF:</label>
+                  <div style={{ display: "flex", gap: "0.4rem" }}>
+                    <input
+                      id="det-max-on"
+                      type="number"
+                      min={256}
+                      max={65536}
+                      step={512}
+                      value={detMaxTokensOn}
+                      onChange={(e) => setDetMaxTokensOn(Number(e.target.value) || 32768)}
+                      title="Max tokens CoT ON"
+                      disabled={isLaunching}
+                    />
+                    <input
+                      type="number"
+                      min={256}
+                      max={32768}
+                      step={256}
+                      value={detMaxTokensOff}
+                      onChange={(e) => setDetMaxTokensOff(Number(e.target.value) || 4096)}
+                      title="Max tokens CoT OFF"
+                      disabled={isLaunching}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <div className="label-with-action">
+                  <label>Modelos a evaluar ({selectedModels.length} seleccionados):</label>
+                  <button type="button" className="btn-scan" onClick={fetchOllamaModels} disabled={isRefreshingModels}>
+                    🔄 Escanear
+                  </button>
+                </div>
+
+                <div className="models-checkbox-grid">
+                  {availableModels.length === 0 && (
+                    <p className="sub" style={{ margin: "0.4rem 0" }}>
+                      No hay modelos detectados en {activeProvider}. Pulsa Refresh arriba.
+                    </p>
+                  )}
+                  {availableModels.map((m) => {
+                    const checked = selectedModels.includes(m.name);
+                    return (
+                      <label
+                        key={m.name}
+                        className={`model-card-check ${checked ? "checked" : ""}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleModelSelection(m.name)}
+                        />
+                        <span className="m-name">{m.name}</span>
+                        <span className="m-size">{m.size}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.5rem",
+                  fontSize: "0.84rem",
+                  marginBottom: "0.85rem",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={detPublishPublic}
+                  onChange={(e) => setDetPublishPublic(e.target.checked)}
+                  disabled={isLaunching}
+                />
+                <span>
+                  Publicar automáticamente en <strong>benchmark.tuxevil.com/deterministic</strong> al completar (puedes cambiarlo luego en Monitor)
+                </span>
+              </label>
+
+              <div className="launch-action-card">
+                <button
+                  type="button"
+                  className="btn-launch-primary"
+                  onClick={() =>
+                    void launchDeterministicV2({
+                      models: selectedModels,
+                      suiteMode: detSuiteMode,
+                      cotMode: detCotMode,
+                      family: detFamily,
+                      publishToPublic: detPublishPublic,
+                    })
+                  }
+                  disabled={isLaunching || selectedModels.length === 0}
+                >
+                  {isLaunching
+                    ? "Encolando Deterministic v2..."
+                    : `🚀 Lanzar Deterministic v2 (${selectedModels.length} modelo${selectedModels.length === 1 ? "" : "s"} · ${detCotMode === "both" ? selectedModels.length * 2 : selectedModels.length} corridas)`}
                 </button>
               </div>
             </div>
@@ -801,6 +1056,7 @@ export function TestSuitesMatrix({
             </div>
           )}
 
+          {mode !== "deterministic" && (
           <div className="parameters-card">
             <h5>⚙ Inference Configuration</h5>
             <div className="params-grid">
@@ -887,6 +1143,7 @@ export function TestSuitesMatrix({
               </p>
             )}
           </div>
+          )}
         </div>
       </div>
     </div>

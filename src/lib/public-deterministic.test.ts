@@ -4,11 +4,17 @@ import {
   computeParetoFrontier,
   deterministicEntriesToCsv,
   deterministicIntelligenceScore,
+  familyAccentColor,
+  inferDeterministicModelMeta,
   latencyResponsivenessScore,
   matchDeterministicEntriesForModel,
+  mergeLiveDeterministicSnapshot,
   normalizeQuantizationToken,
+  type PublicDeterministicEntry,
+  type PublicDeterministicMemoryRow,
   type PublicDeterministicSnapshot,
 } from "@/lib/public-deterministic";
+import { selectDeterministicCases } from "@/lib/deterministic-v2-runner";
 
 const snapshot = snapshotJson as unknown as PublicDeterministicSnapshot;
 
@@ -100,5 +106,48 @@ describe("Public Deterministic v2 snapshot & helpers", () => {
     expect(latencyResponsivenessScore(9000)).toBeLessThan(30);
     expect(latencyResponsivenessScore(65)).toBeGreaterThan(latencyResponsivenessScore(9000));
     expect(latencyResponsivenessScore(null)).toBe(0);
+  });
+
+  it("infers multi-family metadata, colors, and merges live DB runs without overwriting baseline models", () => {
+    const qwen = inferDeterministicModelMeta("unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-IQ4_XS");
+    expect(qwen.family).toBe("Qwen 3.6");
+    expect(qwen.baseModel).toBe("unsloth/Qwen3.6-35B-A3B-MTP-GGUF");
+    expect(qwen.quantization).toBe("UD-IQ4_XS");
+
+    const custom = inferDeterministicModelMeta("llama3.2:3b", "Llama 3");
+    expect(custom.family).toBe("Llama 3");
+
+    expect(familyAccentColor("E4B")).toBe("#a78bfa");
+    expect(familyAccentColor("E2B")).toBe("#22d3ee");
+    expect(familyAccentColor("Qwen 3.6")).toMatch(/^#[0-9a-f]{6}$/i);
+
+    const fullCases = selectDeterministicCases("full");
+    expect(fullCases.total).toBe(159);
+    const quickCases = selectDeterministicCases("quick");
+    expect(quickCases.total).toBe(15);
+
+    const newEntry: PublicDeterministicEntry = {
+      ...snapshot.entries[0],
+      id: "qwen3-6-35b-cot-on",
+      family: "Qwen 3.6",
+      label: "Qwen3.6-35B-A3B UD-IQ4_XS",
+      base_model: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      quantization: "UD-IQ4_XS",
+      model_key: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-IQ4_XS",
+      cot: "ON",
+    };
+    const newMem: PublicDeterministicMemoryRow = {
+      ...snapshot.memory_profiles[0],
+      family: "Qwen 3.6",
+      label: "Qwen3.6-35B-A3B UD-IQ4_XS",
+      base_model: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      quantization: "UD-IQ4_XS",
+      model_key: "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-IQ4_XS",
+    };
+    const merged = mergeLiveDeterministicSnapshot(snapshot, [newEntry], [newMem]);
+    expect(merged.entries).toHaveLength(25);
+    expect(merged.memory_profiles).toHaveLength(13);
+    expect(merged.summary.total_configurations).toBe(25);
+    expect(merged.summary.total_models).toBe(13);
   });
 });

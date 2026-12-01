@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import {
   computeParetoFrontier,
   deterministicIntelligenceScore,
+  familyAccentColor,
   latencyResponsivenessScore,
   type DeterministicIntelligenceMetric,
   type PublicConcurrencyProfile,
@@ -157,7 +158,7 @@ function SpeedVsIntelligenceChart({
           const cx = getX(m.decode_tok_per_sec ?? 0);
           const cy = getY(deterministicIntelligenceScore(m, metric));
           const r = getR(m.vram_gpu_default_gib);
-          const color = m.family === "E4B" ? "#a78bfa" : "#22d3ee";
+          const color = familyAccentColor(m.family);
           const isHovered = hovered?.id === m.id;
           const isSelected = selectedIds.includes(m.id);
           const isFrontier = frontierIds.has(m.id);
@@ -216,8 +217,11 @@ function SpeedVsIntelligenceChart({
       </svg>
 
       <div className="det-chart-legend">
-        <span><i className="det-swatch" style={{ background: "#a78bfa" }} /> E4B</span>
-        <span><i className="det-swatch" style={{ background: "#22d3ee" }} /> E2B</span>
+        {Array.from(new Set(valid.map((m) => m.family))).map((fam) => (
+          <span key={fam}>
+            <i className="det-swatch" style={{ background: familyAccentColor(fam) }} /> {fam}
+          </span>
+        ))}
         <span>● CoT ON</span>
         <span>◆ CoT OFF</span>
         <span className="green-text">┄ Pareto Frontier</span>
@@ -377,7 +381,7 @@ function VramEfficiencyChart({
           const cx = getX(m.vram_gpu_default_gib ?? 0);
           const cy = getY(deterministicIntelligenceScore(m, metric));
           const r = getR(m.decode_tok_per_sec);
-          const color = m.family === "E4B" ? "#a78bfa" : "#22d3ee";
+          const color = familyAccentColor(m.family);
           const isHovered = hovered?.id === m.id;
           const isSelected = selectedIds.includes(m.id);
           const isFrontier = frontierIds.has(m.id);
